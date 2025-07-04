@@ -297,3 +297,98 @@
 (define-read-only (get-vote (proposal-id uint) (voter principal))
   (map-get? proposal-votes { proposal-id: proposal-id, voter: voter })
 )
+
+(define-map tree-impact
+  uint
+  {
+    carbon-kg: uint,
+    biodiversity-points: uint,
+    age-months: uint,
+    last-updated: uint
+  }
+)
+
+(define-map planter-rewards
+  principal
+  {
+    total-impact-score: uint,
+    reward-tokens: uint,
+    last-claim: uint
+  }
+)
+
+(define-data-var reward-pool uint u0)
+
+(define-public (update-tree-impact (tree-id uint) (carbon-kg uint) (biodiversity-points uint))
+  (let
+    (
+      (tree (unwrap! (map-get? trees tree-id) err-not-found))
+      (is-verifier (default-to false (map-get? verifiers tx-sender)))
+      (current-impact (default-to { carbon-kg: u0, biodiversity-points: u0, age-months: u0, last-updated: u0 } 
+                        (map-get? tree-impact tree-id)))
+    )
+    (asserts! is-verifier err-unauthorized)
+    (asserts! (get verified tree) err-not-verified)
+    
+    (map-set tree-impact tree-id {
+      carbon-kg: carbon-kg,
+      biodiversity-points: biodiversity-points,
+      age-months: (+ (get age-months current-impact) u1),
+      last-updated: stacks-block-height
+    })
+    (ok true)
+  )
+)
+
+(define-public (claim-impact-rewards)
+  (let
+    (
+      (current-rewards (default-to { total-impact-score: u0, reward-tokens: u0, last-claim: u0 } 
+                         (map-get? planter-rewards tx-sender)))
+      (new-impact-score (calculate-planter-impact tx-sender))
+      (reward-amount (/ (* (- new-impact-score (get total-impact-score current-rewards)) u100) u1000))
+    )
+    (asserts! (> reward-amount u0) err-insufficient-funds)
+    
+    (map-set planter-rewards tx-sender {
+      total-impact-score: new-impact-score,
+      reward-tokens: (+ (get reward-tokens current-rewards) reward-amount),
+      last-claim: stacks-block-height
+    })
+    (ok reward-amount)
+  )
+)
+
+(define-read-only (calculate-planter-impact (planter principal))
+  (let
+    (
+      (tree-count (get count (get-planter-tree-count planter)))
+      (base-score (* tree-count u100))
+    )
+    base-score
+  )
+)
+
+(define-read-only (get-planter-tree-count (planter principal))
+  (fold check-tree-planter (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) { planter: planter, count: u0 })
+)
+
+(define-read-only (check-tree-planter (tree-id uint) (data { planter: principal, count: uint }))
+  (let
+    (
+      (tree (map-get? trees tree-id))
+    )
+    (if (and (is-some tree) (is-eq (get planter (unwrap-panic tree)) (get planter data)))
+      { planter: (get planter data), count: (+ (get count data) u1) }
+      data
+    )
+  )
+)
+
+(define-read-only (get-tree-impact (tree-id uint))
+  (map-get? tree-impact tree-id)
+)
+
+(define-read-only (get-planter-rewards (planter principal))
+  (map-get? planter-rewards planter)
+)
