@@ -10,6 +10,13 @@
 (define-constant err-voting-ended (err u108))
 (define-constant err-not-verified (err u109))
 
+(define-constant err-invalid-health-score (err u110))
+(define-constant err-report-too-recent (err u111))
+(define-constant err-health-threshold (err u112))
+
+(define-data-var health-report-cooldown uint u144)
+(define-data-var critical-health-threshold uint u30)
+
 (define-data-var next-proposal-id uint u1)
 (define-data-var next-tree-id uint u1)
 (define-data-var treasury-balance uint u0)
@@ -391,4 +398,130 @@
 
 (define-read-only (get-planter-rewards (planter principal))
   (map-get? planter-rewards planter)
+)
+
+(define-map tree-health
+  uint
+  {
+    current-score: uint,
+    last-report-block: uint,
+    total-reports: uint,
+    reporter-count: uint,
+    status: (string-ascii 20)
+  }
+)
+
+(define-map health-reports
+  { tree-id: uint, reporter: principal, report-id: uint }
+  {
+    health-score: uint,
+    condition-notes: (string-ascii 100),
+    photo-hash: (string-ascii 64),
+    reported-at: uint,
+    weather-impact: uint
+  }
+)
+
+(define-map reporter-reputation
+  principal
+  {
+    total-reports: uint,
+    accurate-reports: uint,
+    reputation-score: uint
+  }
+)
+
+(define-data-var next-report-id uint u1)
+
+(define-public (report-tree-health 
+  (tree-id uint)
+  (health-score uint)
+  (condition-notes (string-ascii 100))
+  (photo-hash (string-ascii 64))
+  (weather-impact uint)
+)
+  (let
+    (
+      (tree (unwrap! (map-get? trees tree-id) err-not-found))
+      (current-health (default-to 
+        { current-score: u100, last-report-block: u0, total-reports: u0, reporter-count: u0, status: "healthy" }
+        (map-get? tree-health tree-id)))
+      (report-id (var-get next-report-id))
+      (reporter-rep (default-to 
+        { total-reports: u0, accurate-reports: u0, reputation-score: u50 }
+        (map-get? reporter-reputation tx-sender)))
+      (blocks-since-last (- stacks-block-height (get last-report-block current-health)))
+    )
+    (asserts! (get verified tree) err-not-verified)
+    (asserts! (and (>= health-score u0) (<= health-score u100)) err-invalid-health-score)
+    (asserts! (>= blocks-since-last (var-get health-report-cooldown)) err-report-too-recent)
+    
+    (map-set health-reports 
+      { tree-id: tree-id, reporter: tx-sender, report-id: report-id }
+      {
+        health-score: health-score,
+        condition-notes: condition-notes,
+        photo-hash: photo-hash,
+        reported-at: stacks-block-height,
+        weather-impact: weather-impact
+      })
+    
+    (let
+      (
+        (weighted-score (/ (* health-score (get reputation-score reporter-rep)) u100))
+        (new-avg-score (/ (+ (* (get current-score current-health) (get total-reports current-health)) weighted-score)
+                          (+ (get total-reports current-health) u1)))
+        (new-status (if (< new-avg-score (var-get critical-health-threshold)) "critical" 
+                       (if (< new-avg-score u70) "declining" "healthy")))
+      )
+      
+      (map-set tree-health tree-id {
+        current-score: new-avg-score,
+        last-report-block: stacks-block-height,
+        total-reports: (+ (get total-reports current-health) u1),
+        reporter-count: (if (> (get total-reports reporter-rep) u0) 
+                          (get reporter-count current-health)
+                          (+ (get reporter-count current-health) u1)),
+        status: new-status
+      })
+      
+      (map-set reporter-reputation tx-sender {
+        total-reports: (+ (get total-reports reporter-rep) u1),
+        accurate-reports: (get accurate-reports reporter-rep),
+        reputation-score: (if (< (+ (get reputation-score reporter-rep) u1) u100) 
+                           (+ (get reputation-score reporter-rep) u1) 
+                           u100)
+      })
+      
+      (var-set next-report-id (+ report-id u1))
+      (ok { report-id: report-id, new-health-score: new-avg-score, status: new-status })
+    )
+  )
+)
+
+(define-read-only (get-tree-health (tree-id uint))
+  (map-get? tree-health tree-id)
+)
+
+(define-read-only (get-health-report (tree-id uint) (reporter principal) (report-id uint))
+  (map-get? health-reports { tree-id: tree-id, reporter: reporter, report-id: report-id })
+)
+
+(define-read-only (get-reporter-reputation (reporter principal))
+  (map-get? reporter-reputation reporter)
+)
+
+(define-read-only (get-critical-trees)
+  (filter is-tree-critical (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10))
+)
+
+(define-read-only (is-tree-critical (tree-id uint))
+  (let
+    (
+      (health (map-get? tree-health tree-id))
+    )
+    (if (is-some health)
+      (is-eq (get status (unwrap-panic health)) "critical")
+      false)
+  )
 )
