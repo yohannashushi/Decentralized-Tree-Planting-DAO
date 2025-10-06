@@ -13,6 +13,12 @@ epoch = 3.1
 path = 'contracts/tree-sponsorship.clar'
 clarity_version = 3
 epoch = 3.1
+
+[contracts.tree-milestones]
+path = 'contracts/tree-milestones.clar'
+clarity_version = 3
+epoch = 3.1
+
 [repl.analysis]
 passes = ['check_checker']
 
